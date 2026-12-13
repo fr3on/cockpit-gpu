@@ -1,0 +1,104 @@
+/* Cockpit GPU page. Sections: page, cards, history, dropdowns. */
+
+/* ---- page ---- */
+html, body { background: #f0f0f0; margin: 0; }
+.gpu-page, .gpu-page * { box-sizing: border-box; }
+.gpu-page {
+    font-family: "Red Hat Text", "RedHatText", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px; color: #151515; padding: 1rem;
+}
+.g-panel { background: #fff; border-radius: 12px; padding: 1rem 1.1rem 1.4rem; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.g-crumb { padding: .4rem .2rem 1rem; border-bottom: 1px solid #ededed; margin-bottom: 1rem; }
+.g-crumb a { color: #0066cc; text-decoration: none; }
+.g-crumb a:hover { text-decoration: underline; }
+.g-sep { margin: 0 .7rem; }
+.g-muted { color: #6a6e73; }
+.g-warn { background: #fdf7e7; border: 1px solid #f0ab00; padding: .6rem .8rem; margin-bottom: 1rem; border-radius: 6px; }
+.g-empty { margin-top: 1.6rem; }
+.g-note { font-size: 11px; color: #6a6e73; margin: 1rem .2rem 0; }
+
+/* ---- GPU title and vendor badge ---- */
+.g-title { display: flex; align-items: center; gap: .6rem; margin: 1.6rem .2rem .8rem; }
+.g-title:first-of-type { margin-top: .4rem; }
+.g-title .g-name { font-size: 18px; font-weight: 500; }
+.g-title .g-pci { margin-left: auto; color: #6a6e73; }
+.g-badge { font-size: 10px; font-weight: 600; letter-spacing: .05em; padding: 2px 9px; border-radius: 10px; text-transform: uppercase; }
+.g-badge.amd { background: #fce8e6; color: #a30000; }
+.g-badge.nvidia { background: #e9f5e1; color: #1e4f00; }
+.g-badge.intel { background: #e0efff; color: #003d80; }
+
+/* ---- cards ---- */
+.g-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; }
+@media (max-width: 1100px) { .g-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.g-card { border: 1px solid #e4e4e4; border-radius: 14px; padding: 1.1rem 1.3rem 1.2rem; }
+.g-card-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: .9rem; }
+.g-card-head h2 { margin: 0; font-size: 18px; font-weight: 400; }
+.g-row { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
+.g-row b { font-weight: 700; }
+.g-row .g-small { font-size: 11.5px; }
+.g-track { height: 4px; background: #e0e0e0; border-radius: 2px; margin: 5px 0 12px; overflow: hidden; }
+.g-fill { height: 100%; background: #0066cc; border-radius: 2px; transition: width .4s; }
+.g-fill.hot { background: #c9190b; }
+.g-kv { margin-top: .6rem; }
+.g-kv .g-row { padding: 2px 0; }
+.g-list { margin-top: .9rem; }
+.g-list .g-row { padding: 3px 0; }
+.g-list .g-row.g-hd { font-size: 11px; font-weight: 700; margin-bottom: 6px; }
+a.g-link { color: #0066cc; text-decoration: none; }
+a.g-link:hover { text-decoration: underline; }
+
+/* ---- dropdowns (details/summary) ---- */
+.g-btn { font: inherit; color: #151515; background: #fff; border: 1px solid #8a8d90; border-radius: 4px; padding: .45rem .8rem; cursor: pointer; list-style: none; }
+.g-btn:focus, .g-btn:hover { border-color: #0066cc; outline: none; }
+summary.g-btn::-webkit-details-marker { display: none; }
+summary.g-btn::after { content: ""; display: inline-block; margin-left: .6rem; border: 4px solid transparent; border-top-color: #151515; vertical-align: -2px; }
+.g-dd { position: relative; }
+.g-dd-menu { position: absolute; z-index: 5; top: 100%; left: 0; margin-top: 4px; background: #fff; border-radius: 6px; padding: .6rem 1rem; box-shadow: 0 4px 14px rgba(0,0,0,.18); min-width: 160px; }
+.g-dd-menu label { display: block; padding: .35rem 0; white-space: nowrap; cursor: pointer; }
+.g-opt { display: flex; align-items: center; width: 100%; font: inherit; background: none; border: 0; padding: .4rem .2rem; text-align: left; cursor: pointer; white-space: nowrap; }
+.g-opt:hover { background: #f0f0f0; }
+.g-tick { display: inline-block; width: 1.3rem; color: #0066cc; }
+
+/* ---- history, laid out like Cockpit's Metrics and history ---- */
+.g-toolbar { display: flex; align-items: flex-end; gap: .6rem; margin-top: 1.6rem; padding-bottom: .5rem; border-bottom: 1px solid #ededed; }
+.g-colheads, .g-hcharts { display: grid; gap: 1.5rem; width: 62%; }
+.g-colheads { margin-left: auto; text-align: center; font-size: 12px; }
+.g-colheads small { display: block; color: #6a6e73; font-size: 11px; }
+.g-colheads[data-cols="0"] { display: none; }
+.g-colheads[data-cols="1"], .g-hcharts[data-cols="1"] { grid-template-columns: 1fr; }
+.g-colheads[data-cols="2"], .g-hcharts[data-cols="2"] { grid-template-columns: repeat(2, 1fr); }
+.g-colheads[data-cols="3"], .g-hcharts[data-cols="3"] { grid-template-columns: repeat(3, 1fr); }
+.g-colheads[data-cols="4"], .g-hcharts[data-cols="4"] { grid-template-columns: repeat(4, 1fr); }
+
+.g-hday { font-size: 17px; margin: 1.1rem .2rem .6rem; }
+.g-hwrap { display: flex; align-items: flex-start; gap: 1rem; }
+.g-hrows { flex: 1; min-width: 0; }
+.g-hcharts { flex: none; }
+
+/* one row per hour; 52px must equal ROW_H in gpu.js */
+.g-hrow { height: 52px; display: flex; align-items: flex-start; gap: .6rem; padding: 2px .6rem 0 1.6rem; }
+.g-time { width: 74px; flex: none; }
+.g-hrow.has .g-time { font-weight: 700; }
+.g-ev { flex: none; min-width: 70px; }
+.g-dot { width: 12px; height: 12px; margin: 3px 1rem 0 0; border-radius: 50%; border: 2px solid #f0ab00; flex: none; }
+.g-dot.off { border-color: #d2d2d2; }
+.g-hrow.has .g-dot { background: #fdf1d4; }
+/* arrow slot: same box with or without an arrow, so the times line up */
+.g-caret { flex: none; width: 28px; height: 28px; margin: -4px 0 0 -1.6rem; padding: 0; border: 0; border-radius: 4px;
+           background: none; font: inherit; font-size: 18px; text-align: center; color: #151515; }
+button.g-caret { cursor: pointer; }
+button.g-caret:hover, .g-hblock.open button.g-caret { background: #f0f0f0; }
+
+/* spikes shown under an opened hour */
+.g-subs { padding: 0 0 10px 6.6rem; }
+.g-sub { height: 22px; display: flex; align-items: baseline; gap: 1.6rem; }
+.g-stime { width: 74px; flex: none; }
+.g-smetric { color: #0066cc; border-bottom: 1px dotted #0066cc; flex: none; }
+.g-sdetail { color: #6a6e73; font-size: 12px; }
+
+.g-hchart svg { display: block; }
+.g-hchart .grid { stroke: #e4e4e4; }
+.g-hchart .fine { stroke: #f0f0f0; }
+.g-hchart .axis { stroke: #8a8d90; }
+.g-hchart line { stroke-width: 1; vector-effect: non-scaling-stroke; }
+.g-hchart polyline { fill: none; stroke-width: 1.4; vector-effect: non-scaling-stroke; }

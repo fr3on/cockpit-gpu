@@ -1,0 +1,16 @@
+[Unit]
+Description=GPU history logger for the Cockpit GPU page
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/cockpit/gpu/gpu-collect.py --log %h/.local/share/cockpit-gpu --interval 10 --keep-days 14
+Restart=on-failure
+RestartSec=10
+# Hardening that works in a user service without extra privileges.
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=default.target
