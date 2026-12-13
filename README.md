@@ -11,8 +11,6 @@ dependencies, and sends nothing anywhere.
 > This is for the Linux Cockpit web console. It is unrelated to Scaleway's hosted
 > "Cockpit" metrics service.
 
-<!-- screenshot: add docs/screenshot.png here -->
-
 ## Features
 
 - **Live cards** for each GPU: utilization, VRAM, power against the card's limit,
