@@ -29,13 +29,14 @@ dependencies, and sends nothing anywhere.
 | Vendor | Reads | Status |
 | --- | --- | --- |
 | AMD (amdgpu) | sysfs: `gpu_busy_percent`, `mem_info_vram_*`, hwmon | Verified on a Radeon AI PRO R9700 |
-| NVIDIA | `nvidia-smi` | Implemented, tested with sample output only |
+| NVIDIA | `nvidia-smi` | Verified on an RTX A4000 |
 | Intel (i915, xe) | `intel_gpu_top -J`, sysfs, hwmon | Implemented, tested with sample output only |
 
-NVIDIA and Intel are not verified on real cards yet. If you try them, please open an issue
-with what you see (the output of `python3 gpu/gpu-collect.py` is the most useful thing to
-include). Intel is the least certain: `intel_gpu_top` usually needs extra permission, and
-some Arc cards do not report VRAM through sysfs.
+Intel is not verified on a real card yet, and NVIDIA has been tested on one card. If you try
+them on other cards, please open an issue with what you see (the output of
+`python3 gpu/gpu-collect.py` is the most useful thing to include). Intel is the least
+certain: `intel_gpu_top` usually needs extra permission, and some Arc cards do not report
+VRAM through sysfs.
 
 ## Install
 

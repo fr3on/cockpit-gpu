@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- NVIDIA verified on a real card: RTX A4000 on Fedora 45, shown next to an AMD card in the
+  same page.
+
 ## 0.1.0 - 2026-12-13
 
 First release.
