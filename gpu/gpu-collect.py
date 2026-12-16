@@ -58,7 +58,7 @@ def norm_pci(value):
 # ---------- NVIDIA ----------
 
 NV_FIELDS = ("index,pci.bus_id,name,utilization.gpu,memory.used,memory.total,"
-             "temperature.gpu,power.draw,power.limit,fan.speed")
+             "temperature.gpu,power.draw,power.limit,fan.speed,clocks.gr")
 
 
 def parse_nvidia(text):
@@ -73,7 +73,7 @@ def parse_nvidia(text):
             "name": p[2], "util": _num(p[3]),
             "vram_used": _scale(_num(p[4]), MIB), "vram_total": _scale(_num(p[5]), MIB),
             "temp": _num(p[6]), "power": _num(p[7]), "power_cap": _num(p[8]),
-            "fan": _num(p[9]), "fan_unit": "%", "freq": None, "processes": [],
+            "fan": _num(p[9]), "fan_unit": "%", "freq": _num(p[10]) if len(p) > 10 else None, "processes": [],
         })
     return gpus
 
@@ -150,6 +150,8 @@ def hwmon_values(dev):
         "temp": _scale(_num(_read(os.path.join(h, "temp1_input"))), 1 / 1000),
         "power": _scale(power, 1 / 1e6), "power_cap": _scale(cap, 1 / 1e6),
         "fan": _num(_read(os.path.join(h, "fan1_input"))),
+        # graphics clock (sclk), reported in Hz; 0 while the card is asleep
+        "freq": _scale(_num(_read(os.path.join(h, "freq1_input"))), 1 / 1e6),
     }
 
 
@@ -160,7 +162,7 @@ def base_gpu(d, label):
         "name": pci_name(d["pci"], "%s GPU %s" % (label, d["devid"] or "")),
         "util": None, "vram_used": None, "vram_total": None,
         "temp": hw.get("temp"), "power": hw.get("power"), "power_cap": hw.get("power_cap"),
-        "fan": hw.get("fan"), "fan_unit": "rpm", "freq": None, "processes": [],
+        "fan": hw.get("fan"), "fan_unit": "rpm", "freq": hw.get("freq"), "processes": [],
     }
 
 
@@ -337,6 +339,179 @@ def attach_processes(gpus, fdinfo):
                                    "service": unit_for_pid(pid)})
 
 
+# ---------- local AI servers ----------
+#
+# Finds model servers by process name and shows a few facts about each. The command
+# line of a process is untrusted and may hold secrets (--api-key, --hf-token), so it
+# is never passed on as text: only the flags listed in FLAGS are read, one value each,
+# and every value is cleaned first. The environment of a process is never read.
+
+MODEL_FLAGS = ("-m", "--model", "-hf", "--hf-repo")
+PORT_FLAGS = ("--port",)
+STUDIO_PORT_FLAGS = ("--port", "-p")   # Unsloth Studio takes -p; in other servers -p means something else
+CTX_FLAGS = ("-c", "--ctx-size")
+# kind -> (label, default port or None)
+AI_KINDS = {
+    "llama-server": ("llama-server", 8080),
+    "ollama": ("Ollama server", None),
+    "ollama-runner": ("Ollama model runner", None),
+    "vllm": ("vLLM", 8000),
+    "basalt": ("Basalt", None),
+    "studio": ("Unsloth Studio", 8888),
+}
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def clean_value(value, path_ok=True, limit=120):
+    """A flag value made safe to show: no control characters, paths cut to the file name."""
+    value = _CONTROL.sub("", value or "").strip()
+    if path_ok and (value.startswith(("/", "./", "../", "~")) or value.lower().endswith(".gguf")):
+        value = value.rstrip("/").rsplit("/", 1)[-1]
+    return value[:limit] or None
+
+
+def flag_value(args, names):
+    """Value of the first of `names` found in args, as '--flag value' or '--flag=value'."""
+    for i, a in enumerate(args):
+        for n in names:
+            if a == n and i + 1 < len(args):
+                return args[i + 1]
+            if n.startswith("--") and a.startswith(n + "="):
+                return a[len(n) + 1:]
+    return None
+
+
+def int_flag(args, names, low, high):
+    v = flag_value(args, names)
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if low <= n <= high else None
+
+
+def classify_ai(comm, args):
+    """Kind of AI server a process is, or None. `args` is the command line split on NUL."""
+    if comm == "llama-server":
+        return "llama-server"
+    if comm == "ollama":
+        return "ollama-runner" if len(args) > 1 and args[1] == "runner" else "ollama"
+    if comm == "basalt":
+        return "basalt"
+    if comm == "unsloth":
+        return "studio"
+    if comm.startswith("python"):
+        for a in args[:4]:
+            if a.rsplit("/", 1)[-1] == "vllm" or a.startswith("vllm.entrypoints"):
+                return "vllm"
+    return None
+
+
+def ai_details(kind, args):
+    """Model, port and context size for one server, from the allowed flags only."""
+    model = None
+    if kind in ("llama-server", "basalt"):
+        v = flag_value(args, MODEL_FLAGS)
+        model = clean_value(v) if v else None
+    elif kind == "vllm":
+        v = flag_value(args, ("--model",))
+        if v is None and "serve" in args:
+            rest = args[args.index("serve") + 1:]
+            v = next((a for a in rest if not a.startswith("-")), None)
+        model = clean_value(v) if v else None
+    port = int_flag(args, STUDIO_PORT_FLAGS if kind == "studio" else PORT_FLAGS, 1, 65535)
+    if port is None:
+        port = AI_KINDS[kind][1]
+    return {"model": model, "port": port, "ctx": int_flag(args, CTX_FLAGS, 1, 100000000)}
+
+
+def process_times(pid, proc_root="/proc", clk=None):
+    """(seconds since the process started, its start time in clock ticks), or (None, None).
+
+    The start tick identifies one process for good: a pid can be reused by a later process,
+    but never with the same start tick.
+    """
+    stat = _read(os.path.join(proc_root, str(pid), "stat"))
+    up = _read(os.path.join(proc_root, "uptime"))
+    if not stat or not up:
+        return None, None
+    try:
+        start = int(stat.rsplit(")", 1)[1].split()[19])
+        now = float(up.split()[0])
+    except (IndexError, ValueError):
+        return None, None
+    clk = clk or os.sysconf("SC_CLK_TCK")
+    return max(0, int(now - start / clk)), start
+
+
+def parent_pid(pid, proc_root="/proc"):
+    """Pid of the process that started this one, or None."""
+    stat = _read(os.path.join(proc_root, str(pid), "stat"))
+    try:
+        return int(stat.rsplit(")", 1)[1].split()[1])
+    except (AttributeError, IndexError, ValueError):
+        return None
+
+
+def owner_name(pid, proc_root="/proc"):
+    try:
+        uid = os.stat(os.path.join(proc_root, str(pid))).st_uid
+    except OSError:
+        return None, None
+    try:
+        import pwd
+        return pwd.getpwuid(uid).pw_name, uid
+    except (ImportError, KeyError):
+        return str(uid), uid
+
+
+def ai_servers(gpus, proc_root="/proc", clk=None):
+    """Local model servers found by process name, with the GPU memory each one holds."""
+    vram, card = {}, {}   # memory held per pid, and the total memory of the cards it uses
+    for g in gpus:
+        seen = set()
+        for p in g["processes"]:
+            vram[p["pid"]] = vram.get(p["pid"], 0) + (p["vram"] or 0)
+            if p["pid"] not in seen:
+                seen.add(p["pid"])
+                card[p["pid"]] = card.get(p["pid"], 0) + (g.get("vram_total") or 0)
+    me = os.getpid()
+    found = []
+    for d in glob.glob(os.path.join(proc_root, "[0-9]*")):
+        pid = int(os.path.basename(d))
+        if pid == me:
+            continue
+        comm = _read(os.path.join(d, "comm"))
+        if not comm or not (comm in ("llama-server", "ollama", "basalt", "unsloth") or comm.startswith("python")):
+            continue
+        try:
+            with open(os.path.join(d, "cmdline"), "rb") as f:
+                raw = f.read(8192)
+        except OSError:
+            continue
+        args = raw.decode("utf-8", "replace").split("\0")
+        kind = classify_ai(comm, args)
+        if not kind:
+            continue
+        user, uid = owner_name(pid, proc_root)
+        age, start = process_times(pid, proc_root, clk)
+        entry = {"kind": kind, "label": AI_KINDS[kind][0], "pid": pid, "user": clean_value(user, False, 32),
+                 "own": uid == os.getuid(), "age": age, "start": start, "service": unit_for_pid(pid, proc_root),
+                 "vram": vram.get(pid) or None, "vram_total": card.get(pid) or None}
+        entry.update(ai_details(kind, args))
+        entry["_ppid"] = parent_pid(pid, proc_root)
+        found.append(entry)
+    # A server started by another AI app (Unsloth Studio) is restarted by that app when it
+    # stops, so say who manages it and where that app listens.
+    by_pid = {e["pid"]: e for e in found}
+    for e in found:
+        parent = by_pid.get(e.pop("_ppid", None))
+        e["managed_by"] = ({"label": parent["label"], "port": parent["port"]}
+                           if parent and parent["kind"] == "studio" and e["kind"] != "studio" else None)
+    found.sort(key=lambda s: (s["vram"] or 0, -s["pid"]), reverse=True)
+    return found
+
+
 # ---------- main ----------
 
 def collect(drm_root="/sys/class/drm", proc_root="/proc"):
@@ -355,7 +530,7 @@ def collect(drm_root="/sys/class/drm", proc_root="/proc"):
     attach_processes(gpus, scan_fdinfo(proc_root))
     for g in gpus:
         g["processes"].sort(key=lambda p: p["vram"] or 0, reverse=True)
-    return {"gpus": gpus, "errors": errors}
+    return {"gpus": gpus, "errors": errors, "ai_servers": ai_servers(gpus, proc_root)}
 
 
 # ---------- history logging ----------

@@ -20,4 +20,16 @@ as soon as the maintainer can read it; there is no fixed response time.
 - No shell is used with data from the machine; commands are fixed argument lists.
 - History files are mode 0600 in a 0700 directory and are never written through a
   symlink.
+- The command line of a process is untrusted and may hold secrets. The AI servers card
+  reads only the flags listed in `MODEL_FLAGS`, `PORT_FLAGS` and `CTX_FLAGS` in the
+  collector, cleans each value (no control characters, file paths cut to the file name,
+  at most 120 characters), and never passes on the raw command line. The environment of a
+  process is never read.
+- Stop and Force stop send TERM or KILL to one process, through a fixed script that gets
+  the pid, the process's start time and the signal as arguments. It checks they are digits
+  (or TERM/KILL) and that the pid still has the start time the page showed, so a reused
+  pid is never signalled. It runs as the logged-in user, so only that user's processes can
+  be stopped, and the page asks for confirmation first.
+- The "Unload in Unsloth Studio" link is a plain link to the app's own page, built from the
+  browser's host name and the app's port; the page sends nothing to it and holds no login.
 - No dependencies, no network access.

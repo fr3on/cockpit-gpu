@@ -16,6 +16,14 @@ dependencies, and sends nothing anywhere.
 - **Live cards** for each GPU: utilization, VRAM, power against the card's limit,
   temperature, fan, clock, and the biggest GPU memory users. Process names that belong to
   a systemd service link to Cockpit's Services page.
+- **AI servers.** Below the GPU cards, a card for each local model server found by process
+  name: llama-server, Ollama, vLLM, Basalt and Unsloth Studio. It shows the model file, port,
+  context size, GPU memory, how long it has been running and which user owns it, one row per
+  server. A ⋮ menu on each row has **Stop** and **Force stop** (with a confirmation, and only
+  for your own processes) and a link to its service page when it runs as a systemd service.
+  A server that Unsloth Studio started is marked "Managed by Unsloth Studio": Studio restarts
+  it when it stops, so the menu offers a link that opens Studio (on this machine's address,
+  port 8888 unless Studio was started with another) to unload it there, instead of Stop.
 - **Saved history.** A small systemd user service writes a sample every 10 seconds and keeps
   14 days. The page shows each hour as a row; an hour with a spike (utilization 70% or more,
   memory 90%, power 90% of the limit, temperature 85 °C) can be opened to see each spike
@@ -84,6 +92,9 @@ used and total in MiB, `tp` temperature, `pw`/`pc` power and its limit in watts,
 - The history folder is mode 0700 and the files 0600, because they contain process names.
 - Everything shown in the page is escaped, including process names, which any local user
   can choose freely.
+- The AI servers card reads each server's command line, but shows only the model name, port
+  and context size. Everything else on the command line, including API keys and tokens, is
+  dropped, and the environment of a process is never read.
 - No network access, no dependencies, nothing is sent anywhere.
 
 See [SECURITY.md](SECURITY.md) for the full list and how to report a problem.
@@ -106,6 +117,10 @@ See [SECURITY.md](SECURITY.md) for the full list and how to report a problem.
 
 - Per-process memory only; there is no per-process utilization, because drivers do not
   expose it in a common way.
+- The AI servers card finds servers by process name and sees only your own processes. An
+  Ollama service that runs as its own `ollama` user does not appear, and it cannot show
+  which models Ollama has loaded, because that needs a call to its local API (the page
+  makes no network calls). A server renamed or started through a wrapper may be missed.
 - Hours that include a daylight-saving change are drawn with the current UTC offset.
 - The history lives on the machine in plain files; it is not sent to Cockpit's metrics
   store (PCP).

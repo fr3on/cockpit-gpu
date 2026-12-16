@@ -213,6 +213,18 @@ class ReviewFixesTest(unittest.TestCase):
             self.assertEqual(g["id"], "0000:63:00.0")   # stable across reboots
             self.assertEqual(g["card"], "card1")        # old logs used this
 
+    def test_nvidia_clock_is_read_when_present(self):
+        self.assertEqual(gc.parse_nvidia("0, 00000000:01:00.0, RTX, 1, 1, 2, 3, 4, 5, 6, 1815")[0]["freq"], 1815)
+        self.assertIsNone(gc.parse_nvidia("0, 00000000:01:00.0, RTX, 1, 1, 2, 3, 4, 5, 6")[0]["freq"])
+
+    def test_amd_clock_comes_from_hwmon_in_hz(self):
+        with tempfile.TemporaryDirectory() as dev:
+            h = os.path.join(dev, "hwmon", "hwmon3"); os.makedirs(h)
+            open(os.path.join(h, "freq1_input"), "w").write("2350000000\n")
+            self.assertEqual(gc.hwmon_values(dev)["freq"], 2350)
+            open(os.path.join(h, "freq1_input"), "w").write("0\n")
+            self.assertEqual(gc.hwmon_values(dev)["freq"], 0)
+
     def test_nvidia_id_is_pci_address(self):
         g = gc.parse_nvidia("0, 00000000:01:00.0, RTX, 1, 1, 2, 3, 4, 5, 6")[0]
         self.assertEqual((g["id"], g["card"]), ("0000:01:00.0", "nvidia0"))
@@ -283,6 +295,133 @@ class SecurityTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 gc.append_record(d, {"t": int(now), "g": []}, now)
             self.assertEqual(open(victim).read(), "keep")
+
+
+def fake_proc(root, pid, comm, args, start_ticks=90000, ppid=0):
+    write(os.path.join(root, str(pid), "comm"), comm + "\n")
+    with open(os.path.join(root, str(pid), "cmdline"), "wb") as f:
+        f.write("\0".join(args).encode() + b"\0")
+    # fields after the ")" start at field 3; field 22 (start time) is the 20th of them
+    write(os.path.join(root, str(pid), "stat"),
+          "%d (%s) %s\n" % (pid, comm, " ".join(["S", str(ppid)] + ["0"] * 17 + [str(start_ticks)])))
+    write(os.path.join(root, "uptime"), "1000.00 2000.00\n")
+
+
+class AiServerTest(unittest.TestCase):
+    def find(self, proc, gpus=None):
+        return gc.ai_servers(gpus or [], proc, clk=100)
+
+    def test_llama_server_details_and_no_secrets(self):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_proc(proc, 100, "llama-server",
+                      ["llama-server", "-m", "/home/u/models/Qwen4-35B.gguf", "--port", "58997",
+                       "--api-key", "sk-secret-123", "--hf-token", "hf_abc", "-c", "262144"])
+            fake_proc(proc, 101, "llama-server", ["llama-server", "--model=/m/x.gguf", "--api-key=sk-other-456"])
+            found = self.find(proc)
+            text = json.dumps(found)
+            self.assertNotIn("sk-secret", text)
+            self.assertNotIn("sk-other", text)
+            self.assertNotIn("hf_abc", text)
+            self.assertNotIn("/home/u", text)
+            by_pid = {s["pid"]: s for s in found}
+            self.assertEqual(by_pid[100]["model"], "Qwen4-35B.gguf")
+            self.assertEqual(by_pid[100]["port"], 58997)
+            self.assertEqual(by_pid[100]["ctx"], 262144)
+            self.assertEqual(by_pid[100]["label"], "llama-server")
+            self.assertEqual(by_pid[101]["model"], "x.gguf")
+            self.assertEqual(by_pid[101]["port"], 8080)   # llama-server's own default
+
+    def test_huggingface_repo_name_is_kept_whole(self):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_proc(proc, 100, "llama-server", ["llama-server", "-hf", "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"])
+            self.assertEqual(self.find(proc)[0]["model"], "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M")
+
+    def test_ollama_server_and_runner(self):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_proc(proc, 100, "ollama", ["ollama", "serve"])
+            fake_proc(proc, 101, "ollama", ["ollama", "runner", "--model", "/x/blobs/sha256-abc", "--port", "40111"])
+            kinds = {s["pid"]: s for s in self.find(proc)}
+            self.assertEqual(kinds[100]["kind"], "ollama")
+            self.assertEqual(kinds[101]["kind"], "ollama-runner")
+            self.assertIsNone(kinds[101]["model"])   # a blob hash is no use to a reader
+
+    def test_vllm_and_plain_python(self):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_proc(proc, 100, "python3", ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", "org/m", "--port", "9000"])
+            fake_proc(proc, 101, "python3", ["/usr/bin/python3", "/usr/bin/vllm", "serve", "org/other"])
+            fake_proc(proc, 102, "python3", ["python3", "-", "--model", "not/a/server"])
+            found = {s["pid"]: s for s in self.find(proc)}
+            self.assertEqual(sorted(found), [100, 101])
+            self.assertEqual((found[100]["model"], found[100]["port"]), ("org/m", 9000))
+            self.assertEqual((found[101]["model"], found[101]["port"]), ("org/other", 8000))
+
+    def test_hostile_values_are_cleaned(self):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_proc(proc, 100, "llama-server",
+                      ["llama-server", "-m", "a\x1b[31mb" + "x" * 500 + ".gguf", "--port", "99999", "-c", "-5"])
+            s = self.find(proc)[0]
+            self.assertNotIn("\x1b", s["model"])
+            self.assertLessEqual(len(s["model"]), 120)
+            self.assertEqual(s["port"], 8080)      # out of range: falls back to the default
+            self.assertIsNone(s["ctx"])
+
+    def test_age_and_gpu_memory(self):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_proc(proc, 100, "llama-server", ["llama-server"], start_ticks=90000)   # started at 900 s
+            gpus = [{"vram_total": 10000, "processes": [{"pid": 100, "vram": 5000, "name": "llama-server"}]},
+                    {"vram_total": 20000, "processes": [{"pid": 100, "vram": 1000, "name": "llama-server"}]},
+                    {"vram_total": 40000, "processes": []}]   # a card the server does not use
+            s = self.find(proc, gpus)[0]
+            self.assertEqual(s["age"], 100)
+            self.assertEqual(s["start"], 90000)   # lets the page check it is still the same process
+            self.assertEqual(s["vram"], 6000)
+            self.assertEqual(s["vram_total"], 30000)
+
+    def test_service_of_a_server_is_reported(self):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_proc(proc, 100, "llama-server", ["llama-server"])
+            write(os.path.join(proc, "100", "cgroup"), "0::/system.slice/llama.service\n")
+            fake_proc(proc, 101, "llama-server", ["llama-server"])   # no cgroup file: not a service
+            found = {s["pid"]: s for s in self.find(proc)}
+            self.assertEqual(found[100]["service"], {"unit": "llama.service", "owner": "system"})
+            self.assertIsNone(found[101]["service"])
+
+    def test_server_started_by_unsloth_studio_is_marked_as_managed(self):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_proc(proc, 50, "unsloth", ["unsloth", "studio", "-p", "9000", "-H", "0.0.0.0"])
+            fake_proc(proc, 100, "llama-server", ["llama-server", "-m", "/m/a.gguf"], ppid=50)
+            fake_proc(proc, 101, "llama-server", ["llama-server", "-m", "/m/b.gguf"], ppid=1)
+            found = {s["pid"]: s for s in self.find(proc)}
+            self.assertEqual(found[100]["managed_by"], {"label": "Unsloth Studio", "port": 9000})
+            self.assertIsNone(found[101]["managed_by"])
+            self.assertIsNone(found[50]["managed_by"])
+            self.assertEqual(found[50]["port"], 9000)
+            self.assertNotIn("_ppid", json.dumps(found))
+
+    def test_short_port_flag_only_counts_for_studio(self):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_proc(proc, 100, "llama-server", ["llama-server", "-p", "9999"])   # -p is a prompt here, not a port
+            self.assertEqual(self.find(proc)[0]["port"], 8080)
+
+    def test_studio_default_port(self):
+        with tempfile.TemporaryDirectory() as proc:
+            fake_proc(proc, 50, "unsloth", ["unsloth", "studio"])
+            self.assertEqual(self.find(proc)[0]["port"], 8888)
+
+    def test_nothing_found_and_bad_files(self):
+        with tempfile.TemporaryDirectory() as proc:
+            write(os.path.join(proc, "5", "comm"), "llama-server\n")   # no cmdline file
+            fake_proc(proc, 6, "bash", ["bash"])
+            self.assertEqual(self.find(proc), [])
+
+    def test_collect_reports_ai_servers(self):
+        with tempfile.TemporaryDirectory() as root:
+            drm, proc = os.path.join(root, "drm"), os.path.join(root, "proc")
+            os.makedirs(drm)
+            fake_proc(proc, 100, "unsloth", ["unsloth", "studio"])
+            out = gc.collect(drm, proc)
+            self.assertEqual([s["kind"] for s in out["ai_servers"]], ["studio"])
+            json.dumps(out)
 
 
 if __name__ == "__main__":

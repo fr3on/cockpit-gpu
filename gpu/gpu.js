@@ -123,14 +123,184 @@ function renderGpu(g) {
     return html + "</div></div>";
 }
 
+function uptime(s) {
+    if (s == null) return "-";
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+    if (d) return d + " d " + h + " h";
+    if (h) return h + " h " + m + " min";
+    return m ? m + " min" : s + " s";
+}
+
+// Local model servers found by process name (llama-server, Ollama, vLLM, ...).
+// Every value comes from the collector's cleaned fields, and is escaped again here.
+const MIN_AI_VRAM = 64 * 1048576;   // below this a process is not holding a model
+let aiConfirm = null;               // { pid, start, sig }: a stop waiting for "yes"
+let aiMenu = null;                  // pid whose actions menu is open
+let aiNote = "";
+
+// "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" -> { name: "Qwen4-35B-A3B", quant: "UD-Q4_K_M", files: 2 }
+function modelParts(m) {
+    let name = String(m).replace(/\.gguf$/i, ""), quant = null, files = null;
+    const colon = name.indexOf(":");
+    if (colon > 0) { quant = name.slice(colon + 1); name = name.slice(0, colon); }
+    const sh = name.match(/-0*\d+-of-0*(\d+)$/);
+    if (sh) { files = Number(sh[1]); name = name.slice(0, sh.index); }
+    const q = quant ? null : name.match(/-((?:UD-)?(?:I?Q\d\w*|BF16|F16|F32|MXFP4\w*))$/i);
+    if (q) { quant = q[1]; name = name.slice(0, q.index); }
+    return { name: name, quant: quant, files: files };
+}
+
+// Address of the app that manages a server, on the machine being viewed. Only plain host names
+// and addresses are used; anything odd gives no link.
+function studioUrl(m) {
+    const host = (typeof window !== "undefined" && window.location && window.location.hostname) || "";
+    if (!m || !Number.isInteger(m.port) || !/^[A-Za-z0-9.\-\[\]:]{1,100}$/.test(host)) return null;
+    return "http://" + host + ":" + m.port + "/";
+}
+
+function aiRow(s) {
+    const mp = s.model ? modelParts(s.model) : null;
+    const managed = s.managed_by || null;
+    const canStop = !managed && s.own && Number.isInteger(s.pid) && Number.isInteger(s.start);
+    const unloadUrl = managed ? studioUrl(managed) : null;
+    const service = s.service && SERVICE_NAME.test(s.service.unit) ? s.service : null;
+    let h = '<tr><td><i class="g-live"></i><b>' + esc(s.label) + "</b>" +
+        (managed ? '<div class="g-muted g-small">Managed by ' + esc(managed.label) + "</div>" : "") + "</td>";
+    // each cell has a label that shows only on a narrow screen, where a row becomes a small card
+    let model = "-";
+    if (mp) {
+        model = esc(mp.name) + (mp.quant ? ' <span class="g-chip">' + esc(mp.quant) + "</span>" : "") +
+            (mp.files ? ' <span class="g-chip">' + Number(mp.files) + " files</span>" : "");
+    }
+    if (s.ctx != null) model += '<div class="g-muted g-small">' + Number(s.ctx).toLocaleString("en-US") + " token context</div>";
+    const mem = (s.vram ? "<b>" + gib(s.vram) + "</b>" : "-") +
+        (s.vram && s.vram_total ? '<div class="g-muted g-small">' + Math.round(s.vram / s.vram_total * 100) + "% of the card</div>" : "");
+    const cell = (label, html) => '<td data-label="' + label + '"><div class="g-v">' + html + "</div></td>";
+    h += cell("Model", model) + cell("GPU memory", mem) + cell("Port", s.port == null ? "-" : esc(s.port)) + cell("Running", uptime(s.age)) +
+        cell("Owner", esc(s.user == null ? "-" : s.user) + '<div class="g-muted g-small">PID ' + Number(s.pid) + "</div>");
+    h += '<td class="g-kebab-wrap">';
+    if (canStop || service || unloadUrl) {
+        const open = aiMenu === s.pid;
+        h += '<button type="button" class="g-kebab" data-act="menu" data-pid="' + Number(s.pid) + '" aria-haspopup="menu" aria-expanded="' + open +
+            '" title="Actions for ' + esc(s.label) + '">&#8942;</button><div class="g-menu' + (open ? " open" : "") + '" role="menu">';
+        if (unloadUrl) {
+            h += '<a href="' + esc(unloadUrl) + '" role="menuitem" target="_blank" rel="noopener">Unload in ' + esc(managed.label) + " &#8599;</a>";
+        }
+        if (service) {
+            h += '<a href="#" role="menuitem" data-unit="' + esc(service.unit) + '" data-owner="' + esc(service.owner) + '">Manage service</a>';
+        }
+        if (canStop) {
+            const at = ' data-pid="' + s.pid + '" data-start="' + s.start + '"';
+            if (service || unloadUrl) h += "<hr>";
+            h += '<button type="button" role="menuitem" data-act="ask" data-sig="TERM"' + at + ">Stop</button>" +
+                '<button type="button" role="menuitem" class="red" data-act="ask" data-sig="KILL"' + at + ">Force stop</button>";
+        }
+        h += "</div>";
+    }
+    h += "</td></tr>";
+
+    if (aiConfirm && aiConfirm.pid === s.pid && aiConfirm.start === s.start) {
+        const force = aiConfirm.sig === "KILL";
+        h += '<tr><td colspan="7"><div class="g-confirm"><span>' + (force ? "Force stop " : "Stop ") + esc(s.label) + " (PID " + Number(s.pid) + ")? " +
+            (force ? "It ends at once, without cleaning up. " : "It is asked to shut down. ") +
+            (s.vram ? "About " + gib(s.vram) + " of GPU memory is freed. " : "") +
+            "If an app started it, that app may still show the model as loaded; unloading it there is cleaner.</span>" +
+            '<button type="button" class="g-act danger fill" data-act="go">' + (force ? "Force stop" : "Stop") + "</button>" +
+            '<button type="button" class="g-act" data-act="cancel">Cancel</button></div></td></tr>';
+    }
+    return h;
+}
+
+// Apps that are running but hold no model (Unsloth Studio before a model is loaded, an idle Ollama).
+function idleRows(idle) {
+    return idle.map(s => {
+        const url = s.kind === "studio" ? studioUrl({ port: s.port }) : null;
+        return '<div class="g-idle-row"><i class="g-idle"></i><span class="g-idle-name"><b>' + esc(s.label) + "</b>" +
+            '<span class="g-muted g-small">Running ' + uptime(s.age) + " &middot; PID " + Number(s.pid) + (s.port != null ? " &middot; port " + esc(s.port) : "") + "</span></span>" +
+            (url ? '<a href="' + esc(url) + '" class="g-link" target="_blank" rel="noopener">Open ' + esc(s.label) + " &#8599;</a>" : "") + "</div>";
+    }).join("");
+}
+
+function renderAi(list, gpus) {
+    list = list || [];
+    const main = list.filter(s => s.model || (s.vram || 0) >= MIN_AI_VRAM);
+    const idle = list.filter(s => main.indexOf(s) < 0);
+    let html = '<div class="g-title"><span class="g-name">AI servers</span></div>';
+    if (aiNote) html += '<div class="g-warn">' + esc(aiNote) + "</div>";
+    if (!main.length) {
+        const known = (gpus || []).filter(g => g.vram_total != null && g.vram_used != null);
+        const free = known.reduce((a, g) => a + g.vram_total - g.vram_used, 0);
+        html += '<div class="g-card g-ai-empty"><div class="g-empty-head"><i class="g-idle"></i><b>No model is loaded</b></div>' +
+            '<p class="g-muted">' + (known.length ? "The GPU has " + gib(free) + " of memory free. " : "") +
+            "A server shows up here when llama-server, Ollama, vLLM or Basalt starts and holds a model.</p>" + idleRows(idle) + "</div>";
+        return html;
+    }
+    html += '<div class="g-card g-ai"><table class="g-aitable"><thead><tr><th>Server</th><th>Model</th><th>GPU memory</th><th>Port</th>' +
+        '<th>Running</th><th>Owner</th><th></th></tr></thead><tbody>' + main.map(aiRow).join("") + "</tbody></table></div>";
+    if (idle.length) html += '<div class="g-idle-box">' + idleRows(idle) + "</div>";
+    return html;
+}
+
+// Sends one signal to one process, and only if it is still the process the page showed:
+// the pid must still have the same start time. The script is fixed text; the values are
+// passed as arguments and checked to be digits (or TERM/KILL) first. It runs as the logged-in
+// user, so it can only stop that user's own processes.
+const STOP_SCRIPT = 'pid="$1"; start="$2"; sig="$3"; ' +
+    'case "$pid$start" in ""|*[!0-9]*) echo "bad process"; exit 2;; esac; ' +
+    'case "$sig" in TERM|KILL) ;; *) echo "bad signal"; exit 2;; esac; ' +
+    'cur=$(awk \'{ sub(/^.*\\) /, ""); print $20 }\' "/proc/$pid/stat" 2>/dev/null); ' +
+    '[ "$cur" = "$start" ] || { echo "That process has already ended or changed."; exit 3; }; ' +
+    'kill -"$sig" "$pid"';
+
+function stopProcess(c) {
+    return cockpit.spawn(["sh", "-c", STOP_SCRIPT, "sh", String(c.pid), String(c.start), c.sig], { err: "message" });
+}
+
+function showAi() {
+    if (lastLive) renderLive(lastLive);
+}
+
+function onAiClick(ev) {
+    const b = ev.target && ev.target.closest ? ev.target.closest("button[data-act]") : null;
+    if (!b) return;
+    const act = b.getAttribute("data-act");
+    if (act === "menu") {
+        const pid = Number(b.getAttribute("data-pid"));
+        aiMenu = aiMenu === pid ? null : pid;
+        showAi();
+    } else if (act === "ask") {
+        const pid = Number(b.getAttribute("data-pid")), start = Number(b.getAttribute("data-start"));
+        const sig = b.getAttribute("data-sig") === "KILL" ? "KILL" : "TERM";
+        if (!Number.isInteger(pid) || !Number.isInteger(start)) return;
+        aiNote = "";
+        aiMenu = null;
+        aiConfirm = { pid: pid, start: start, sig: sig };
+        showAi();
+    } else if (act === "cancel") {
+        aiConfirm = null;
+        showAi();
+    } else if (act === "go" && aiConfirm) {
+        const c = aiConfirm;
+        aiConfirm = null;
+        stopProcess(c).then(() => { aiNote = "Sent " + (c.sig === "KILL" ? "a force stop" : "a stop request") + " to PID " + c.pid + "."; })
+                .catch(ex => { aiNote = "Could not stop PID " + c.pid + ": " + ((ex && (ex.message || ex.problem)) || ex); })
+                .finally(() => {
+                    showAi();
+                    setTimeout(() => { aiNote = ""; poll(); }, 3000);
+                    poll();
+                });
+    }
+}
+
 function renderLive(data) {
     lastLive = data;
     document.getElementById("notes").innerHTML =
         (data.errors || []).map(e => '<div class="g-warn">' + esc(e) + "</div>").join("");
     const box = document.getElementById("live");
-    box.innerHTML = data.gpus.length
+    box.innerHTML = (data.gpus.length
         ? data.gpus.map(renderGpu).join("")
-        : '<p class="g-muted">No GPU found. Looked for AMD (amdgpu sysfs), NVIDIA (nvidia-smi) and Intel (i915/xe).</p>';
+        : '<p class="g-muted">No GPU found. Looked for AMD (amdgpu sysfs), NVIDIA (nvidia-smi) and Intel (i915/xe).</p>') +
+        renderAi(data.ai_servers || [], data.gpus);
     applyWidths(box);
     syncGpuChoices(data.gpus);
 }
@@ -164,6 +334,9 @@ const METRICS = [
       get: s => (s.pw == null || !s.pc ? null : (s.pw / s.pc) * 100) },
     { key: "tp", label: "Temperature", sub: "0 to 100 °C", color: "#d9534f", limit: 85, max: 100,
       get: s => s.tp },
+    // Clock has no spike threshold: it is a graph only. The scale is fixed at 3500 MHz.
+    { key: "fq", label: "Clock", sub: "0 to 3500 MHz", color: "#009596", limit: null, max: 3500,
+      get: s => s.fq },
 ];
 
 const hist = {
@@ -279,7 +452,7 @@ function spikeRuns(samples, metric, from, to) {
     samples.forEach(s => {
         if (s.t < from || s.t >= to) return;
         const v = metric.get(s);
-        if (v != null && v >= metric.limit) {
+        if (v != null && metric.limit != null && v >= metric.limit) {
             if (!run) { run = { metric, start: s.t, end: s.t, peak: v, proc: null }; runs.push(run); }
             run.end = s.t;
             if (v >= run.peak) { run.peak = v; if (s.p && s.p.length) run.proc = s.p[0][0]; }
@@ -301,7 +474,12 @@ function topProcess(samples, from, to) {
     return name;
 }
 
-const SUB_H = 22, SUB_PAD = 10;
+const SUB_PAD = 10;
+// Height of one spike row under an opened hour. On a narrow screen a row has two lines, so it
+// is taller; this must equal .g-sub in gpu.css (22px, and 44px in the narrow-screen rules).
+function subH() {
+    return typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 700px)").matches ? 44 : 22;
+}
 
 function fmtPeak(run) {
     const m = run.metric;
@@ -414,7 +592,7 @@ function renderHistory() {
         runs.sort((a, b) => b.start - a.start);
         const key = day + "|" + h;
         const open = runs.length > 0 && hist.expanded.has(key);
-        const height = ROW_H + (open ? runs.length * SUB_H + SUB_PAD : 0);
+        const height = ROW_H + (open ? runs.length * subH() + SUB_PAD : 0);
         blocks.push({ hour: h, from, to, runs, key, open, top, height });
         top += height;
     }
@@ -505,6 +683,13 @@ document.addEventListener("click", ev => {
 });
 
 // Process names that belong to a systemd service open Cockpit's Services page for it.
+document.getElementById("live").addEventListener("click", onAiClick);
+document.addEventListener("click", ev => {   // a click anywhere else closes the actions menu
+    if (aiMenu !== null && !(ev.target && ev.target.closest && ev.target.closest(".g-kebab-wrap"))) {
+        aiMenu = null;
+        showAi();
+    }
+});
 document.getElementById("live").addEventListener("click", ev => {
     const a = ev.target.closest ? ev.target.closest("a[data-unit]") : null;
     if (!a) return;

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- History: a Clock graph (GPU clock in MHz, from the samples already saved; no spike rule).
+- AI servers card: finds llama-server, Ollama, vLLM, Basalt and Unsloth Studio by process
+  name and shows the model, port, context size, GPU memory, uptime and user, with Stop and
+  Force stop in a menu (confirmation first, own processes only) and a link to the service page.
+  Servers started by Unsloth Studio are marked as managed and get an "Unload in Unsloth
+  Studio" link instead, because Studio restarts a model server that is stopped from outside.
+  Only a fixed list of flags is read from the command line, so API keys and tokens never
+  reach the page.
 - NVIDIA verified on a real card: RTX A4000 on Fedora 45, shown next to an AMD card in the
   same page.
 
