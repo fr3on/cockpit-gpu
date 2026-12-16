@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - 2026-12-16
 
-- History: a Clock graph (GPU clock in MHz, from the samples already saved; no spike rule).
+- Phone layout: on narrow screens the cards stack, each AI server becomes a small card, and
+  the history shows one graph column.
+- "No model is loaded" state: shows the free GPU memory and any idle app, with a link to open
+  Unsloth Studio.
+- History: a Clock graph. The AMD clock (hwmon sclk) and the NVIDIA clock (clocks.gr) are now
+  read and saved; before, only Intel reported it, so older history has no clock values.
 - AI servers card: finds llama-server, Ollama, vLLM, Basalt and Unsloth Studio by process
   name and shows the model, port, context size, GPU memory, uptime and user, with Stop and
   Force stop in a menu (confirmation first, own processes only) and a link to the service page.
